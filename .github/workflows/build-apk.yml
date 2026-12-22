@@ -28,9 +28,12 @@ jobs:
         with:
           gradle-version: 8.7
 
-      - name: Build Debug APK
+      - name: Add gradle.properties and Build Debug APK
         run: |
           cd project/TamilVoiceControl
+          echo "android.useAndroidX=true" > gradle.properties
+          echo "android.enableJetifier=true" >> gradle.properties
+          echo "org.gradle.jvmargs=-Xmx2048m" >> gradle.properties
           gradle assembleDebug --stacktrace
 
       - name: Upload APK artifact
