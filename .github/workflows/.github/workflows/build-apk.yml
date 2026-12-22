@@ -1,0 +1,525 @@
+#!/bin/bash
+set -e
+
+echo "Creating TamilVoiceControl (Android 17 / API 37) project..."
+
+mkdir -p TamilVoiceControl/app/src/main/java/com/tamilvoice/control
+mkdir -p TamilVoiceControl/app/src/main/res/xml
+mkdir -p TamilVoiceControl/app/src/main/res/values
+mkdir -p TamilVoiceControl/.github/workflows
+
+cd TamilVoiceControl
+
+# 1. settings.gradle.kts
+cat << 'EOF' > settings.gradle.kts
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "TamilVoiceControl"
+include(":app")
+EOF
+
+# 2. build.gradle.kts (Root)
+cat << 'EOF' > build.gradle.kts
+plugins {
+    id("com.android.application") version "8.8.0" apply false
+    id("org.jetbrains.kotlin.android") version "2.1.0" apply false
+}
+EOF
+
+# 3. app/build.gradle.kts (Targeting Android 17 / API 37)
+cat << 'EOF' > app/build.gradle.kts
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.tamilvoice.control"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "com.tamilvoice.control"
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 2
+        versionName = "2.0-Android17"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("com.google.android.material:material:1.12.0")
+}
+EOF
+
+# 4. AndroidManifest.xml
+cat << 'EOF' > app/src/main/AndroidManifest.xml
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <!-- Android 11–17 இல் மற்ற ஆப்ஸைத் திறக்க அவசியம் -->
+    <queries>
+        <package android:name="com.google.android.youtube" />
+        <package android:name="com.instagram.android" />
+        <package android:name="com.facebook.katana" />
+        <package android:name="com.whatsapp" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="true"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Material3.DayNight.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Foreground Voice Listener Service -->
+        <service
+            android:name=".VoiceControlService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- Accessibility Service (Scroll, Back, Home, Click) -->
+        <service
+            android:name=".VoiceAccessibilityService"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+    </application>
+</manifest>
+EOF
+
+# 5. strings.xml
+cat << 'EOF' > app/src/main/res/values/strings.xml
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">தமிழ் வாய்ஸ் கண்ட்ரோல்</string>
+    <string name="accessibility_service_desc">தமிழ் குரல் மூலம் ஆப்ஸைத் திறக்க, ஸ்க்ரோல் செய்ய மற்றும் போனைக் கட்டுப்படுத்த</string>
+</resources>
+EOF
+
+# 6. accessibility_service_config.xml
+cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/accessibility_service_desc"
+    android:notificationTimeout="100" />
+EOF
+
+# 7. VoiceAccessibilityService.kt
+cat << 'EOF' > app/src/main/java/com/tamilvoice/control/VoiceAccessibilityService.kt
+package com.tamilvoice.control
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.view.accessibility.AccessibilityEvent
+
+class VoiceAccessibilityService : AccessibilityService() {
+
+    companion object {
+        var instance: VoiceAccessibilityService? = null
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+    override fun onInterrupt() {}
+
+    override fun onDestroy() {
+        super.onDestroy()
+        instance = null
+    }
+
+    fun scrollDown() {
+        val dm = resources.displayMetrics
+        val x = dm.widthPixels / 2f
+        performSwipe(x, dm.heightPixels * 0.78f, x, dm.heightPixels * 0.22f)
+    }
+
+    fun scrollUp() {
+        val dm = resources.displayMetrics
+        val x = dm.widthPixels / 2f
+        performSwipe(x, dm.heightPixels * 0.22f, x, dm.heightPixels * 0.78f)
+    }
+
+    private fun performSwipe(startX: Float, startY: Float, endX: Float, endY: Float) {
+        val path = Path().apply {
+            moveTo(startX, startY)
+            lineTo(endX, endY)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 320))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }
+
+    fun goHome() = performGlobalAction(GLOBAL_ACTION_HOME)
+    fun goBack() = performGlobalAction(GLOBAL_ACTION_BACK)
+    fun openRecents() = performGlobalAction(GLOBAL_ACTION_RECENTS)
+}
+EOF
+
+# 8. VoiceControlService.kt (Background Hands-Free Tamil Listener)
+cat << 'EOF' > app/src/main/java/com/tamilvoice/control/VoiceControlService.kt
+package com.tamilvoice.control
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+
+class VoiceControlService : Service() {
+
+    private lateinit var speechRecognizer: SpeechRecognizer
+    private val handler = Handler(Looper.getMainLooper())
+    private var isRunning = false
+    private val channelId = "tamil_voice_channel"
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        speechRecognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+
+            override fun onError(error: Int) {
+                restartListening(700)
+            }
+
+            override fun onResults(results: Bundle?) {
+                val cmd = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()?.lowercase() ?: ""
+                if (cmd.isNotEmpty()) {
+                    executeTamilCommand(cmd)
+                }
+                restartListening(400)
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(101, buildNotification("தமிழ் வாய்ஸ் கண்ட்ரோல் இயங்குகிறது..."))
+        isRunning = true
+        startListening()
+        return START_STICKY
+    }
+
+    private fun startListening() {
+        if (!isRunning) return
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ta-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ta-IN")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+        }
+        handler.post {
+            try {
+                speechRecognizer.startListening(intent)
+            } catch (_: Exception) {
+                restartListening(1000)
+            }
+        }
+    }
+
+    private fun restartListening(delayMs: Long) {
+        if (!isRunning) return
+        handler.postDelayed({ startListening() }, delayMs)
+    }
+
+    private fun executeTamilCommand(cmd: String) {
+        val acc = VoiceAccessibilityService.instance
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+        when {
+            cmd.contains("யூடியூப்") || cmd.contains("youtube") ->
+                launchApp("com.google.android.youtube")
+            cmd.contains("இன்ஸ்டாகிராம்") || cmd.contains("instagram") ->
+                launchApp("com.instagram.android")
+            cmd.contains("பேஸ்புக்") || cmd.contains("facebook") ->
+                launchApp("com.facebook.katana")
+            cmd.contains("வாட்ஸ்அப்") || cmd.contains("whatsapp") ->
+                launchApp("com.whatsapp")
+            cmd.contains("கீழே") || cmd.contains("ஸ்க்ரோல்") || cmd.contains("scroll down") ->
+                acc?.scrollDown()
+            cmd.contains("மேலே") || cmd.contains("scroll up") ->
+                acc?.scrollUp()
+            cmd.contains("ஹோம்") || cmd.contains("home") ->
+                acc?.goHome()
+            cmd.contains("பின்னால்") || cmd.contains("back") ->
+                acc?.goBack()
+            cmd.contains("ஸ்பீக்கர் ஆன்") || cmd.contains("speaker on") -> {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                audioManager.isSpeakerphoneOn = true
+                Toast.makeText(this, "ஸ்பீக்கர் ஆன் செய்யப்பட்டது", Toast.LENGTH_SHORT).show()
+            }
+            cmd.contains("ஸ்பீக்கர் ஆஃப்") || cmd.contains("speaker off") -> {
+                audioManager.isSpeakerphoneOn = false
+                Toast.makeText(this, "ஸ்பீக்கர் ஆஃப் செய்யப்பட்டது", Toast.LENGTH_SHORT).show()
+            }
+            cmd.contains("சத்தம் ஏத்து") || cmd.contains("volume up") ->
+                audioManager.adjustVolume(AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+            cmd.contains("சத்தம் குறை") || cmd.contains("volume down") ->
+                audioManager.adjustVolume(AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+        }
+    }
+
+    private fun launchApp(packageName: String) {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        if (launchIntent != null) {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(launchIntent)
+        } else {
+            Toast.makeText(this, "ஆப் கிடைக்கவில்லை: $packageName", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                channelId,
+                "Tamil Voice Service",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(text: String): Notification {
+        return NotificationCompat.Builder(this, channelId)
+            .setContentTitle("தமிழ் வாய்ஸ் கண்ட்ரோல் (Android 17)")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .build()
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        handler.removeCallbacksAndMessages(null)
+        speechRecognizer.destroy()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
+EOF
+
+# 9. MainActivity.kt
+cat << 'EOF' > app/src/main/java/com/tamilvoice/control/MainActivity.kt
+package com.tamilvoice.control
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+
+class MainActivity : AppCompatActivity() {
+
+    private val reqCode = 100
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(56, 120, 56, 56)
+        }
+
+        val title = TextView(this).apply {
+            text = "தமிழ் வாய்ஸ் கண்ட்ரோல் (Android 17)"
+            textSize = 22f
+            setPadding(0, 0, 0, 32)
+        }
+
+        val startBtn = Button(this).apply {
+            text = "வாய்ஸ் கண்ட்ரோல் ஆன் செய்"
+            setOnClickListener {
+                if (hasPermissions()) {
+                    val svcIntent = Intent(this@MainActivity, VoiceControlService::class.java)
+                    ContextCompat.startForegroundService(this@MainActivity, svcIntent)
+                    Toast.makeText(this@MainActivity, "பின்னணியில் கேட்கத் தொடங்கியது", Toast.LENGTH_SHORT).show()
+                } else {
+                    requestAllPermissions()
+                }
+            }
+        }
+
+        val stopBtn = Button(this).apply {
+            text = "வாய்ஸ் கண்ட்ரோல் ஆஃப் செய்"
+            setOnClickListener {
+                stopService(Intent(this@MainActivity, VoiceControlService::class.java))
+                Toast.makeText(this@MainActivity, "நிறுத்தப்பட்டது", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val accBtn = Button(this).apply {
+            text = "Accessibility செட்டிங்ஸ் திற"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+
+        val info = TextView(this).apply {
+            text = "\nதமிழ் கட்டளைகள்:\n• யூடியூப் / இன்ஸ்டாகிராம் / வாட்ஸ்அப் / பேஸ்புக்\n• கீழே / மேலே / ஸ்க்ரோல்\n• ஹோம் / பின்னால்\n• ஸ்பீக்கர் ஆன் / ஸ்பீக்கர் ஆஃப்\n• சத்தம் ஏத்து / சத்தம் குறை"
+            textSize = 15f
+            setPadding(0, 48, 0, 0)
+        }
+
+        layout.addView(title)
+        layout.addView(startBtn)
+        layout.addView(stopBtn)
+        layout.addView(accBtn)
+        layout.addView(info)
+        setContentView(layout)
+    }
+
+    private fun hasPermissions(): Boolean {
+        val mic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val notif = if (Build.VERSION.SDK_INT >= 33) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else true
+        return mic && notif
+    }
+
+    private fun requestAllPermissions() {
+        val perms = mutableListOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_CONTACTS
+        )
+        if (Build.VERSION.SDK_INT >= 33) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        ActivityCompat.requestPermissions(this, perms.toTypedArray(), reqCode)
+    }
+}
+EOF
+
+# 10. GitHub Actions workflow (.github/workflows/build-apk.yml)
+cat << 'EOF' > .github/workflows/build-apk.yml
+name: Build Android 17 APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TamilVoiceControl-Android17-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+EOF
+
+echo "Project created successfully in ./TamilVoiceControl!"
